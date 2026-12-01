@@ -36,6 +36,22 @@ ORDERS = [
     ("Dětská vysílačka", "Ozývá se jenom šum a Josefovo kýchnutí.", 4, 46, 60),
 ]
 
+ORDER_ITEM_FILES = {
+    "Kapesní rádio": "radio.png",
+    "Herní ovladač": "herni konzole.png",
+    "Stolní lampička": "lampicka.png",
+    "Starý budík": "budik.png",
+    "Reproduktor": "reproduktor.png",
+    "Dětská vysílačka": "detska vysilacka.png",
+}
+
+COMPONENT_FILES = {
+    "brouk": "brouk.png",
+    "dioda": "dioda.png",
+    "kondenzátor": "kondenzator.png",
+    "rezistor": "resistor.png",
+}
+
 
 def make_fonts():
     return {
@@ -66,6 +82,51 @@ def draw_button(surface, rect, label, font, active=True):
     text(surface, label, font, BG if active else MUTED, rect.center, center=True)
 
 
+def remove_checker_background(image):
+    width, height = image.get_size()
+    pixels = pygame.image.tostring(image, "RGBA")
+    candidate = bytearray(width * height)
+    for index in range(width * height):
+        offset = index * 4
+        red, green, blue = pixels[offset:offset + 3]
+        if min(red, green, blue) >= 110 and max(red, green, blue) - min(red, green, blue) <= 16:
+            candidate[index] = 1
+
+    background = bytearray(width * height)
+    edge_pixels = []
+    for x in range(width):
+        edge_pixels.extend((x, (height - 1) * width + x))
+    for y in range(1, height - 1):
+        edge_pixels.extend((y * width, y * width + width - 1))
+
+    while edge_pixels:
+        index = edge_pixels.pop()
+        if not candidate[index] or background[index]:
+            continue
+        background[index] = 1
+        x = index % width
+        y = index // width
+        for neighbor_y in range(max(0, y - 1), min(height, y + 2)):
+            row_start = neighbor_y * width
+            for neighbor_x in range(max(0, x - 1), min(width, x + 2)):
+                neighbor = row_start + neighbor_x
+                if candidate[neighbor] and not background[neighbor]:
+                    edge_pixels.append(neighbor)
+
+    transparent_pixels = bytearray(pixels)
+    for index, is_background in enumerate(background):
+        if is_background:
+            transparent_pixels[index * 4 + 3] = 0
+    return pygame.image.fromstring(bytes(transparent_pixels), (width, height), "RGBA").convert_alpha()
+
+
+def fit_image(image, size):
+    scale = min(size[0] / image.get_width(), size[1] / image.get_height())
+    dimensions = (max(1, round(image.get_width() * scale)),
+                  max(1, round(image.get_height() * scale)))
+    return pygame.transform.smoothscale(image, dimensions)
+
+
 def load_assets():
     image_dir = Path(__file__).resolve().parent / "obrázky"
     background = pygame.image.load(str(image_dir / "pozadí.png")).convert()
@@ -78,6 +139,22 @@ def load_assets():
         image.set_colorkey(image.get_at((0, 0))[:3])
         customers.append(image)
 
+    item_dir = image_dir / "věci"
+    items = {}
+    for order_name, filename in ORDER_ITEM_FILES.items():
+        image = pygame.image.load(str(item_dir / filename)).convert()
+        image = remove_checker_background(image)
+        items[order_name] = {
+            "offer": fit_image(image, (145, 125)),
+            "workshop": fit_image(image, (160, 105)),
+        }
+
+    component_dir = image_dir / "součástky"
+    components = {}
+    for name, filename in COMPONENT_FILES.items():
+        image = pygame.image.load(str(component_dir / filename)).convert_alpha()
+        components[name] = fit_image(image, (76, 46))
+
     return {
         "background": background,
         "customers": customers,
@@ -87,6 +164,8 @@ def load_assets():
         "small_customers": [
             pygame.transform.scale(image, (92, 128)) for image in customers
         ],
+        "items": items,
+        "components": components,
     }
 
 
@@ -110,6 +189,10 @@ def new_order(exclude_name=None, exclude_character=None):
         "remaining": float(seconds),
         "reward": reward,
         "character": character,
+        "components": [
+            random.choice(tuple(COMPONENT_FILES))
+            for _ in points
+        ],
     }
 
 
@@ -138,7 +221,7 @@ def draw_shelf(surface):
         pygame.draw.circle(surface, (76, 84, 78), (x, 176), 2)
 
 
-def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash):
+def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash, held_point_index, assets):
     board_rect = pygame.Rect(245, 204, 550, 385)
     pygame.draw.rect(surface, (14, 23, 31), board_rect.move(0, 7), border_radius=22)
     pygame.draw.rect(surface, PANEL, board_rect, border_radius=22)
@@ -156,6 +239,10 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash):
         pygame.draw.line(surface, COPPER, points[index], points[index + 1], 5)
     if len(points) > 2:
         pygame.draw.line(surface, COPPER, points[-1], points[0], 5)
+
+    for point, component_name in zip(points, order["components"]):
+        component = assets["components"][component_name]
+        surface.blit(component, component.get_rect(center=point))
 
     pygame.draw.rect(surface, (55, 74, 86), (446, 347, 148, 112), border_radius=12)
     pygame.draw.rect(surface, (107, 128, 132), (446, 347, 148, 112), 2, border_radius=12)
@@ -175,7 +262,27 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash):
         pygame.draw.circle(surface, (255, 236, 190), point, 4)
         text(surface, str(index + 1), fonts["tiny"], BG, (point[0], point[1] - 25), center=True)
         if done:
+            pygame.draw.circle(surface, (158, 171, 177), point, 9)
+            pygame.draw.ellipse(surface, (216, 224, 222), (point[0] - 7, point[1] - 5, 14, 9))
             pygame.draw.circle(surface, GREEN, point, 20, 2)
+
+    if held_point_index is not None and held_point_index < len(points):
+        point = points[held_point_index]
+        fill_ratio = min(1.0, hold_time / OVERHEAT_SECONDS)
+        puddle_radius = 4 + round(25 * fill_ratio)
+        pygame.draw.ellipse(
+            surface,
+            (132, 145, 151),
+            (point[0] - puddle_radius, point[1] - puddle_radius // 2,
+             puddle_radius * 2, puddle_radius),
+        )
+        pygame.draw.ellipse(
+            surface,
+            (220, 229, 228),
+            (point[0] - puddle_radius // 2, point[1] - puddle_radius // 3,
+             max(4, puddle_radius), max(3, puddle_radius // 2)),
+        )
+        pygame.draw.circle(surface, (245, 248, 238), (point[0] - 3, point[1] - 2), 2)
 
     if hold_time > 0:
         progress = min(1.0, hold_time / OVERHEAT_SECONDS)
@@ -191,13 +298,32 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash):
         text(surface, "Hotovo! Zakázka je opravená.", fonts["small"], GREEN, (520, 574), center=True)
 
 
+def draw_solder_spill(surface):
+    rng = random.Random(5813)
+    for _ in range(34):
+        x = rng.randint(8, WIDTH - 8)
+        y = rng.randint(8, HEIGHT - 8)
+        radius = rng.randint(9, 29)
+        pygame.draw.circle(surface, (112, 124, 130), (x, y), radius)
+        pygame.draw.ellipse(
+            surface, (177, 188, 190),
+            (x - radius // 2, y - radius // 2, radius, max(4, radius // 2)),
+        )
+        pygame.draw.circle(surface, (224, 230, 225), (x - radius // 4, y - radius // 4), max(2, radius // 7))
+    for _ in range(55):
+        x = rng.randint(4, WIDTH - 4)
+        y = rng.randint(4, HEIGHT - 4)
+        radius = rng.randint(2, 7)
+        pygame.draw.circle(surface, (155, 169, 174), (x, y), radius)
+
+
 def draw_customer(surface, fonts, order, soldered, money, repaired, message, remaining, assets):
     card = pygame.Rect(820, 204, 250, 385)
     pygame.draw.rect(surface, PANEL, card, border_radius=20)
     text(surface, "ZÁKAZNÍK", fonts["small"], MUTED, (842, 220))
 
-    customer = assets["small_customers"][order["character"]]
-    surface.blit(customer, customer.get_rect(center=(945, 307)))
+    item = assets["items"][order["name"]]["workshop"]
+    surface.blit(item, item.get_rect(center=(945, 307)))
 
     text(surface, order["name"], fonts["medium"], CREAM, (842, 378))
     text(surface, order["complaint"], fonts["tiny"], MUTED, (842, 407))
@@ -226,10 +352,12 @@ def draw_shop_offer(surface, fonts, order, money, repaired, assets):
     pygame.draw.rect(panel, (*PANEL, 235), panel.get_rect(), border_radius=22)
     pygame.draw.rect(panel, (*ORANGE, 255), panel.get_rect(), 3, border_radius=22)
     surface.blit(panel, (90, 215))
-    text(surface, "ZÁKAZNÍK PŘIŠEL DO OBCHODU", fonts["small"], MUTED, (415, 253), center=True)
-    text(surface, f"„Mohl bys mi opravit {order['name']}?“", fonts["large"], CREAM, (415, 307), center=True)
-    text(surface, order["complaint"], fonts["normal"], MUTED, (415, 362), center=True)
-    text(surface, f"Odměna za opravu: {order['reward']} Kč", fonts["medium"], YELLOW, (415, 410), center=True)
+    text(surface, "ZÁKAZNÍK PŘIŠEL DO OBCHODU", fonts["small"], MUTED, (360, 253), center=True)
+    text(surface, f"„Mohl bys mi opravit {order['name']}?“", fonts["large"], CREAM, (360, 307), center=True)
+    text(surface, order["complaint"], fonts["normal"], MUTED, (360, 362), center=True)
+    text(surface, f"Odměna za opravu: {order['reward']} Kč", fonts["medium"], YELLOW, (360, 410), center=True)
+    item = assets["items"][order["name"]]["offer"]
+    surface.blit(item, item.get_rect(center=(675, 365)))
     draw_button(surface, pygame.Rect(190, 450, 205, 58), "PŘIJMOUT", fonts["medium"])
     draw_button(surface, pygame.Rect(430, 450, 205, 58), "ODMÍTNOUT", fonts["medium"], active=False)
     text(surface, "Odmítni a přijde jiný zákazník.", fonts["small"], CREAM, (415, 515), center=True)
@@ -253,7 +381,7 @@ def draw_intro(surface, fonts, assets):
     text(surface, "Klikni na HRÁT a otevři svou dílnu.", fonts["small"], MUTED, (550, 557), center=True)
 
 
-def draw_result(surface, fonts, success, order, total_money):
+def draw_result(surface, fonts, success, order, total_money, solder_overflow):
     shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
     shade.fill((7, 14, 20, 190))
     surface.blit(shade, (0, 0))
@@ -266,8 +394,12 @@ def draw_result(surface, fonts, success, order, total_money):
         text(surface, f"V pokladně máš {total_money} Kč.", fonts["normal"], YELLOW, (550, 363), center=True)
         button_label = "DALŠÍ ZÁKAZNÍK"
     else:
-        text(surface, "ZÁKAZNÍK UŽ SPĚCHÁ...", fonts["large"], RED, (550, 282), center=True)
-        text(surface, "Zakázka se nepovedla. Josef to zkusí znovu!", fonts["normal"], CREAM, (550, 342), center=True)
+        if solder_overflow:
+            text(surface, "CÍN PŘETEKL VŠUDE!", fonts["large"], RED, (550, 282), center=True)
+            text(surface, "Příště uvolni tlačítko dřív, než se cín rozlije.", fonts["normal"], CREAM, (550, 342), center=True)
+        else:
+            text(surface, "ZÁKAZNÍK UŽ SPĚCHÁ...", fonts["large"], RED, (550, 282), center=True)
+            text(surface, "Zakázka se nepovedla. Josef to zkusí znovu!", fonts["normal"], CREAM, (550, 342), center=True)
         button_label = "ZKUSIT ZNOVU"
     draw_button(surface, OFFER_NEXT_BUTTON, button_label, fonts["medium"])
 
@@ -289,6 +421,7 @@ def main():
     mouse_held = False
     held_point_index = None
     hold_time = 0.0
+    solder_overflow = False
     wrong_flash = 0.0
     message = ""
     message_time = 0.0
@@ -311,6 +444,7 @@ def main():
                     hold_time += dt
                     if hold_time >= OVERHEAT_SECONDS:
                         state = "failed"
+                        solder_overflow = True
                     elif hold_time >= SOLDER_HOLD_SECONDS and held_point_index == soldered:
                         soldered += 1
         wrong_flash = max(0.0, wrong_flash - dt)
@@ -343,6 +477,7 @@ def main():
                     soldered = 0
                     held_point_index = None
                     hold_time = 0.0
+                    solder_overflow = False
                     wrong_flash = 0.0
                     if state == "success":
                         repaired += 1
@@ -372,12 +507,17 @@ def main():
         else:
             screen.blit(assets["background"], (0, 0))
             draw_header(screen, fonts, money, repaired)
-            draw_board(screen, fonts, order, soldered, hold_time, wrong_flash)
+            draw_board(
+                screen, fonts, order, soldered, hold_time,
+                wrong_flash, held_point_index, assets,
+            )
             draw_customer(screen, fonts, order, soldered, money, repaired, message, order["remaining"], assets)
             text(screen, "LEVÉ TLAČÍTKO: PÁJET   •   ESC: UKONČIT", fonts["small"], MUTED, (550, 665), center=True)
 
+            if solder_overflow:
+                draw_solder_spill(screen)
             if state in ("success", "failed"):
-                draw_result(screen, fonts, state == "success", order, money)
+                draw_result(screen, fonts, state == "success", order, money, solder_overflow)
 
         pygame.display.flip()
 
