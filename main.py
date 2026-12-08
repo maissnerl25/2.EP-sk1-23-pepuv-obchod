@@ -25,6 +25,7 @@ OVERHEAT_SECONDS = 1.3
 ACCEPT_BUTTON = pygame.Rect(190, 450, 205, 58)
 DECLINE_BUTTON = pygame.Rect(430, 450, 205, 58)
 OFFER_NEXT_BUTTON = pygame.Rect(410, 418, 280, 58)
+ROTATE_BUTTON = pygame.Rect(300, 606, 210, 46)
 
 #Kapesní rádio, Herní ovladač, Stolní lampička, Starý budík, Reproduktor, Dětská vysílačka
 ORDERS = [
@@ -181,6 +182,11 @@ def new_order(exclude_name=None, exclude_character=None):
         radius_y = random.randint(88, 125)
         points.append((520 + int(math.cos(angle) * radius_x),
                        405 + int(math.sin(angle) * radius_y)))
+    component_sides = [
+        "front" if index == 0 else "back" if index == 1
+        else random.choice(("front", "back"))
+        for index in range(len(points))
+    ]
     return {
         "name": name,
         "complaint": complaint,
@@ -193,6 +199,8 @@ def new_order(exclude_name=None, exclude_character=None):
             random.choice(tuple(COMPONENT_FILES))
             for _ in points
         ],
+        "component_sides": component_sides,
+        "sides": ["back" if side == "front" else "front" for side in component_sides],
     }
 
 
@@ -221,11 +229,32 @@ def draw_shelf(surface):
         pygame.draw.circle(surface, (76, 84, 78), (x, 176), 2)
 
 
-def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash, held_point_index, assets):
+def board_point(point, side):
+    if side == "back":
+        return (point[0], 808 - point[1])
+    return point
+
+
+def find_solder_point(order, position, board_side, soldered_points):
+    closest_index = None
+    closest_distance = 27
+    for index, point in enumerate(order["points"]):
+        if index in soldered_points or order["sides"][index] != board_side:
+            continue
+        target = board_point(point, board_side)
+        distance = math.hypot(position[0] - target[0], position[1] - target[1])
+        if distance <= closest_distance:
+            closest_index = index
+            closest_distance = distance
+    return closest_index
+
+
+def draw_board(surface, fonts, order, soldered_points, hold_time, wrong_flash, held_point_index, board_side, assets):
     board_rect = pygame.Rect(245, 204, 550, 385)
     pygame.draw.rect(surface, (14, 23, 31), board_rect.move(0, 7), border_radius=22)
     pygame.draw.rect(surface, PANEL, board_rect, border_radius=22)
-    text(surface, "PRACOVNÍ STŮL", fonts["small"], MUTED, (265, 218))
+    side_label = "PŘEDNÍ STRANA" if board_side == "front" else "ZADNÍ STRANA"
+    text(surface, f"PRACOVNÍ STŮL • {side_label}", fonts["small"], MUTED, (265, 218))
 
     circuit = pygame.Rect(275, 253, 490, 303)
     pygame.draw.rect(surface, BOARD, circuit, border_radius=20)
@@ -234,14 +263,24 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash, held_poi
         for y in range(circuit.top + 16, circuit.bottom, 25):
             pygame.draw.circle(surface, (44, 119, 90), (x, y), 2)
 
-    points = order["points"]
+    points = [board_point(point, board_side) for point in order["points"]]
     for index in range(len(points) - 1):
         pygame.draw.line(surface, COPPER, points[index], points[index + 1], 5)
     if len(points) > 2:
         pygame.draw.line(surface, COPPER, points[-1], points[0], 5)
 
-    for point, component_name in zip(points, order["components"]):
+    remaining_indices = [
+        index for index in range(len(points))
+        if index not in soldered_points
+    ]
+    for point, component_name, component_side in zip(
+        points, order["components"], order["component_sides"]
+    ):
+        if component_side != board_side:
+            continue
         component = assets["components"][component_name]
+        if board_side == "back":
+            component = pygame.transform.flip(component, False, True)
         surface.blit(component, component.get_rect(center=point))
 
     pygame.draw.rect(surface, (55, 74, 86), (446, 347, 148, 112), border_radius=12)
@@ -251,11 +290,15 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash, held_poi
     pygame.draw.circle(surface, (ORANGE if wrong_flash > 0 else (81, 103, 101)), (520, 433), 8)
 
     for index, point in enumerate(points):
-        done = index < soldered
-        current = index == soldered
-        color = GREEN if done else YELLOW if current else (105, 148, 123)
-        radius = 15 if current else 12
-        if current:
+        done = index in soldered_points
+        available = not done and board_side == order["sides"][index]
+        if done and board_side != order["sides"][index]:
+            continue
+        if not done and not available:
+            continue
+        color = GREEN if done else YELLOW
+        radius = 12 if done else 15
+        if available:
             pygame.draw.circle(surface, (255, 235, 169), point, 25, 2)
         pygame.draw.circle(surface, (22, 38, 39), point, radius + 3)
         pygame.draw.circle(surface, color, point, radius)
@@ -291,9 +334,24 @@ def draw_board(surface, fonts, order, soldered, hold_time, wrong_flash, held_poi
         pygame.draw.rect(surface, bar_color, (390, 548, int(260 * progress), 12), border_radius=6)
         text(surface, "Uvolni, než se součástka přehřeje!", fonts["tiny"], bar_color, (520, 568), center=True)
     elif wrong_flash > 0:
-        text(surface, "Zkus nejdřív další označený bod!", fonts["small"], RED, (520, 574), center=True)
-    elif soldered < len(points):
-        text(surface, f"Podrž levé tlačítko na bodu číslo {soldered + 1}", fonts["small"], CREAM, (520, 574), center=True)
+        if remaining_indices and not any(
+            order["sides"][index] == board_side for index in remaining_indices
+        ):
+            instruction = "Otoč desku na správnou stranu!"
+        else:
+            instruction = "Vyber libovolný zvýrazněný bod!"
+        text(surface, instruction, fonts["small"], RED, (520, 574), center=True)
+    elif remaining_indices:
+        available_indices = [
+            index for index in remaining_indices
+            if order["sides"][index] == board_side
+        ]
+        if not available_indices:
+            required_label = "PŘEDNÍ" if order["sides"][remaining_indices[0]] == "front" else "ZADNÍ"
+            instruction = f"Otoč desku na {required_label} stranu"
+        else:
+            instruction = "Pájej libovolný zvýrazněný bod"
+        text(surface, instruction, fonts["small"], CREAM, (520, 574), center=True)
     else:
         text(surface, "Hotovo! Zakázka je opravená.", fonts["small"], GREEN, (520, 574), center=True)
 
@@ -417,10 +475,11 @@ def main():
     repaired = 0
     state = "intro"
     order = new_order()
-    soldered = 0
+    soldered_points = set()
     mouse_held = False
     held_point_index = None
     hold_time = 0.0
+    board_side = "front"
     solder_overflow = False
     wrong_flash = 0.0
     message = ""
@@ -435,7 +494,7 @@ def main():
             if order["remaining"] <= 0:
                 state = "failed"
             elif held_point_index is not None:
-                target = order["points"][held_point_index]
+                target = board_point(order["points"][held_point_index], board_side)
                 distance = math.hypot(mouse_pos[0] - target[0], mouse_pos[1] - target[1])
                 if not mouse_held or distance > 27:
                     held_point_index = None
@@ -445,8 +504,8 @@ def main():
                     if hold_time >= OVERHEAT_SECONDS:
                         state = "failed"
                         solder_overflow = True
-                    elif hold_time >= SOLDER_HOLD_SECONDS and held_point_index == soldered:
-                        soldered += 1
+                    elif hold_time >= SOLDER_HOLD_SECONDS and held_point_index not in soldered_points:
+                        soldered_points.add(held_point_index)
         wrong_flash = max(0.0, wrong_flash - dt)
         message_time = max(0.0, message_time - dt)
         if message_time == 0:
@@ -458,11 +517,16 @@ def main():
             elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                 running = False
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                mouse_held = True
-                if state == "intro" and pygame.Rect(420, 475, 260, 62).collidepoint(event.pos):
+                if state == "playing" and ROTATE_BUTTON.collidepoint(event.pos):
+                    board_side = "back" if board_side == "front" else "front"
+                    mouse_held = False
+                    held_point_index = None
+                    hold_time = 0.0
+                elif state == "intro" and pygame.Rect(420, 475, 260, 62).collidepoint(event.pos):
                     state = "offer"
                 elif state == "offer" and ACCEPT_BUTTON.collidepoint(event.pos):
                     order["remaining"] = float(order["seconds"])
+                    board_side = "front"
                     state = "playing"
                 elif state == "offer" and DECLINE_BUTTON.collidepoint(event.pos):
                     order = new_order(
@@ -474,29 +538,32 @@ def main():
                         exclude_name=order["name"],
                         exclude_character=order["character"],
                     )
-                    soldered = 0
+                    soldered_points.clear()
                     held_point_index = None
                     hold_time = 0.0
+                    board_side = "front"
                     solder_overflow = False
                     wrong_flash = 0.0
                     if state == "success":
                         repaired += 1
                     state = "offer"
-                elif state == "playing" and soldered < len(order["points"]):
-                    target = order["points"][soldered]
-                    distance = math.hypot(event.pos[0] - target[0], event.pos[1] - target[1])
-                    if distance <= 27:
-                        held_point_index = soldered
+                elif state == "playing" and len(soldered_points) < len(order["points"]):
+                    mouse_held = True
+                    clicked_index = find_solder_point(
+                        order, event.pos, board_side, soldered_points
+                    )
+                    if clicked_index is not None:
+                        held_point_index = clicked_index
                         hold_time = 0.0
                     else:
                         wrong_flash = 0.8
-                        message = "Pozor na součástky!"
+                        message = "Vyber nesletovaný bod na správné straně!"
                         message_time = 1.0
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 mouse_held = False
                 held_point_index = None
                 hold_time = 0.0
-                if state == "playing" and soldered == len(order["points"]):
+                if state == "playing" and len(soldered_points) == len(order["points"]):
                     money += order["reward"]
                     state = "success"
 
@@ -508,11 +575,14 @@ def main():
             screen.blit(assets["background"], (0, 0))
             draw_header(screen, fonts, money, repaired)
             draw_board(
-                screen, fonts, order, soldered, hold_time,
-                wrong_flash, held_point_index, assets,
+                screen, fonts, order, soldered_points, hold_time,
+                wrong_flash, held_point_index, board_side, assets,
             )
-            draw_customer(screen, fonts, order, soldered, money, repaired, message, order["remaining"], assets)
-            text(screen, "LEVÉ TLAČÍTKO: PÁJET   •   ESC: UKONČIT", fonts["small"], MUTED, (550, 665), center=True)
+            if state == "playing":
+                next_side = "ZADNÍ" if board_side == "front" else "PŘEDNÍ"
+                draw_button(screen, ROTATE_BUTTON, f"OTOČIT NA {next_side}", fonts["small"])
+            draw_customer(screen, fonts, order, len(soldered_points), money, repaired, message, order["remaining"], assets)
+            text(screen, "LEVÉ TLAČÍTKO: PÁJET   •   TLAČÍTKO POD DESKOU: OTOČIT   •   ESC: UKONČIT", fonts["small"], MUTED, (550, 665), center=True)
 
             if solder_overflow:
                 draw_solder_spill(screen)
